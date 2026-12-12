@@ -118,6 +118,14 @@ jobs:
         working-directory: Henge
         run: zsh ios/scripts/package_ipa.sh
 
+      - name: Upload xcodebuild log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: Henge/ios/build/DerivedData.buildlog
+          if-no-files-found: ignore
+
       - name: Upload Henge.ipa
         uses: actions/upload-artifact@v4
         with:
