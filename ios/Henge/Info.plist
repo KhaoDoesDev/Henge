@@ -63,6 +63,8 @@
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Henge can use the volume buttons as the trackpad's mouse buttons. Receiving those presses needs the camera active; no video is recorded, saved or shown.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Henge can pass your microphone to the Mac running in the app, so Mac apps and calls can hear you. It is off unless you turn the microphone on in Settings.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Henge uses the local network to pair with this iPhone for JIT, without a computer.</string>
 	<key>UIApplicationSceneManifest</key>

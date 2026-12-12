@@ -1,6 +1,26 @@
 import SwiftUI
 import AVFAudio
 
+/// The guest microphone, off unless asked for in Settings. Playback keeps the
+/// plain playback session it has always had; recording only ever happens
+/// behind the toggle, and only after permission comes back granted.
+enum MicInput {
+    static let key = "henge.microphone"
+
+    static func apply() {
+        let session = AVAudioSession.sharedInstance()
+        guard UserDefaults.standard.bool(forKey: key) else {
+            try? session.setCategory(.playback, options: [.mixWithOthers])
+            return
+        }
+        session.requestRecordPermission { granted in
+            guard granted else { return }
+            try? session.setCategory(.playAndRecord, options: [.mixWithOthers, .defaultToSpeaker])
+            try? session.setActive(true)
+        }
+    }
+}
+
 @main
 struct HengeApp: App {
     /// Answers for external display scenes before iOS 27 (LegacyExternalDisplay.swift).
@@ -18,7 +38,7 @@ struct HengeApp: App {
         HengeLog.log("app", "increased memory limit: \(Entitlements.increasedMemory ? "yes" : "no"); extended addressing: \(Entitlements.extendedAddressing ? "yes" : "no"); limit \(Entitlements.memoryLimitAtLaunch >> 20) MB")
         // Without the guard, a brk no debugger answers kills the app instead of failing.
         JITBootstrap.installTrapGuard()
-        try? AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
+        MicInput.apply() // playback-only unless the microphone toggle is on
         Machines.shared.collectImports()
         // The display question: does this iOS have Apple's paravirtualized graphics at all?
         for path in ["/System/Library/Frameworks/ParavirtualizedGraphics.framework/ParavirtualizedGraphics",

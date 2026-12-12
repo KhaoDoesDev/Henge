@@ -6,15 +6,19 @@
 
 #include "virtio.h"
 
-/* virtio-snd (virtio 1.2, section 5.14) with one output stream: what
-   Virtualization.framework's VZVirtioSoundDeviceConfiguration gives a macOS
-   guest, which AppleVirtIOSound drives.
+/* virtio-snd (virtio 1.2, section 5.14) with one output stream and one input
+   (capture) stream: what Virtualization.framework's VZVirtioSoundDeviceConfiguration
+   gives a macOS guest, which AppleVirtIOSound drives.
 
    The guest's PCM goes into a ring here; a host backend (CoreAudio on the Mac)
    pulls it out on its own thread with hv_virtio_snd_pull. A transmit buffer goes
    back to the guest only once its audio has been pulled, which is what paces the
    guest's audio clock. Without a backend the ring drains at the stream's rate by
-   the wall clock, so the guest still runs at the right speed. */
+   the wall clock, so the guest still runs at the right speed.
+
+   Capture is the mirror image: the host pushes mic PCM into a second ring with
+   hv_virtio_snd_capture_push and receive buffers go back once their audio has
+   been filled (silence when the well is dry), paced by the capture rate. */
 #define HV_VSND_RING (1u << 18)   /* bytes: over a second of 48 kHz stereo 16-bit */
 #define HV_VSND_PENDING 64
 
@@ -29,6 +33,10 @@ typedef struct HvVirtioSndBackend {
     /* Called on the CPU thread. Return 0 if the host can play this. */
     int (*start)(void *opaque, unsigned channels, unsigned format, unsigned rate_hz);
     void (*stop)(void *opaque);
+    /* Capture side, same shape. May be NULL (no mic on this host), and may
+       return nonzero; either way the guest stream still runs, on silence. */
+    int (*capture_start)(void *opaque, unsigned channels, unsigned format, unsigned rate_hz);
+    void (*capture_stop)(void *opaque);
     void *opaque;
 } HvVirtioSndBackend;
 
@@ -48,6 +56,18 @@ typedef struct HvVirtioSnd {
     uint64_t pending_end[HV_VSND_PENDING]; /* `written` after this buffer's data */
     uint32_t phead, pcopy, ptail; /* pcopy: next one whose audio is not yet in the ring */
     uint64_t underruns, xfers;
+    /* the capture stream (stream 1), same shape: params set by PCM_SET_PARAMS */
+    unsigned c_channels, c_format, c_rate, c_frame_bytes, c_rate_hz;
+    uint32_t c_buffer_bytes, c_period_bytes;
+    int c_prepared, c_running;
+    /* capture ring: written by the host audio thread, read by the CPU thread */
+    uint8_t *cring;
+    _Atomic uint64_t cwritten, cconsumed;
+    uint64_t c_clock_start_ns, c_delivered; /* silence paces by this clock */
+    /* receive buffers waiting for capture audio, in order */
+    HvVirtqElem cpending[HV_VSND_PENDING];
+    uint32_t cphead, cptail;
+    uint64_t c_underruns, cxfers;
 } HvVirtioSnd;
 
 HvVirtioSnd *hv_virtio_snd_create(HvMachine *m, HvPcie *bus);
@@ -56,5 +76,9 @@ void hv_virtio_snd_poll(HvVirtioSnd *d);
 void hv_virtio_snd_resume(HvVirtioSnd *d);
 /* Backend thread: take up to `len` bytes of PCM; the rest of `buf` is silence. Returns bytes taken. */
 uint32_t hv_virtio_snd_pull(HvVirtioSnd *d, void *buf, uint32_t len);
+/* Host audio thread: put `len` bytes of capture PCM into the capture ring
+   (dropped when the ring is full) and wake the machine. Safe to call from a
+   realtime callback; no allocation, no locking beyond the ring atomics. */
+void hv_virtio_snd_capture_push(HvVirtioSnd *d, const void *buf, uint32_t len);
 
 #endif

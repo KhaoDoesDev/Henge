@@ -18,6 +18,7 @@ struct SettingsView: View {
     @AppStorage(DeskAppearance.key) private var appearance = DeskAppearance.system
     @AppStorage(InstantResume.key) private var instantResume = false
     @AppStorage(MacAppsFeature.key) private var macApps = false
+    @AppStorage(MicInput.key) private var microphone = false
 
     /// The second footer paragraph: how you click, given the selected input mode.
     private var inputDescription: String {
@@ -136,6 +137,13 @@ struct SettingsView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 .listRowBackground(Desk.card)
+                Section("Microphone") {
+                    Toggle("Give the Mac the microphone", isOn: $microphone)
+                    Text("When this is on, Henge asks for microphone permission and the audio session switches to play-and-record, so apps in the Mac can record. Off keeps playback exactly as it was. Turning it off takes effect the next time Henge opens.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                .listRowBackground(Desk.card)
+                .onChange(of: microphone) { MicInput.apply() }
                 Section("Appearance") {
                     Picker("Appearance", selection: $appearance) {
                         ForEach(DeskAppearance.allCases) { Text($0.title).tag($0) }
