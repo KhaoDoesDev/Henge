@@ -106,9 +106,9 @@ jobs:
           if [ ! -f "$HD/NSURLHandle.h" ]; then
             printf '#pragma once\n#import <Foundation/NSObject.h>\n@class NSURLHandle;\n' | sudo tee "$HD/NSURLHandle.h" >/dev/null
           fi
-          if [ ! -f "$HD/NSGeometry.h" ]; then
-            sudo cp ci/shims/Foundation/NSGeometry.h "$HD/NSGeometry.h"
-          fi
+          for f in ci/shims/Foundation/*.h; do
+            [ -f "$HD/$(basename "$f")" ] || sudo cp "$f" "$HD/"
+          done
           SD="$(dirname "$HD")/../Security.framework/Headers"
           for f in ci/shims/Security/*.h; do
             [ -f "$SD/$(basename "$f")" ] || sudo cp "$f" "$SD/"
