@@ -105,6 +105,8 @@ jobs:
           if [ ! -f "$H" ]; then
             printf '#pragma once\n#import <Foundation/NSObject.h>\n@class NSURLHandle;\n' | sudo tee "$H" >/dev/null
           fi
+          ls /Applications | grep -i xcode || true
+          ls "$(dirname "$(dirname "$H")")/Headers" | grep -iE 'geometry|nsurl|nsrange' || true
 
       - name: Package Henge.ipa
         working-directory: Henge
