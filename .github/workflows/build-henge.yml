@@ -100,12 +100,16 @@ jobs:
       # Xcode 27.1's SDK dropped headers (NSURLHandle.h, NSGeometry.h, ...)
       # that its own Foundation headers still include; 27.0 builds clean.
       - name: Pin Xcode 27.0 and shim NSURLHandle if still missing
+        working-directory: Henge
         run: |
           sudo xcode-select -s /Applications/Xcode_27.0.app
           xcodebuild -version
-          H="$(xcrun --sdk iphoneos --show-sdk-path)/System/Library/Frameworks/Foundation.framework/Headers/NSURLHandle.h"
-          if [ ! -f "$H" ]; then
-            printf '#pragma once\n#import <Foundation/NSObject.h>\n@class NSURLHandle;\n' | sudo tee "$H" >/dev/null
+          HD="$(xcrun --sdk iphoneos --show-sdk-path)/System/Library/Frameworks/Foundation.framework/Headers"
+          if [ ! -f "$HD/NSURLHandle.h" ]; then
+            printf '#pragma once\n#import <Foundation/NSObject.h>\n@class NSURLHandle;\n' | sudo tee "$HD/NSURLHandle.h" >/dev/null
+          fi
+          if [ ! -f "$HD/NSGeometry.h" ]; then
+            sudo cp ci/shims/Foundation/NSGeometry.h "$HD/NSGeometry.h"
           fi
 
       - name: Package Henge.ipa
