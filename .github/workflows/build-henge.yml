@@ -97,6 +97,15 @@ jobs:
         working-directory: Henge
         run: make ios-lib
 
+      # Xcode 27.1 SDK drops Foundation/NSURLHandle.h but NSURL.h still
+      # includes it; nothing here uses the class, so stub it on the runner.
+      - name: Shim removed NSURLHandle header
+        run: |
+          H="$(xcrun --sdk iphoneos --show-sdk-path)/System/Library/Frameworks/Foundation.framework/Headers/NSURLHandle.h"
+          if [ ! -f "$H" ]; then
+            printf '#pragma once\n#import <Foundation/NSObject.h>\n@class NSURLHandle;\n' | sudo tee "$H" >/dev/null
+          fi
+
       - name: Package Henge.ipa
         working-directory: Henge
         run: zsh ios/scripts/package_ipa.sh
