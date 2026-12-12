@@ -110,7 +110,11 @@ targets:
         script: |
           set -e
           cd "$SRCROOT/.."
-          make ios-lib build/henge-agent.gz build/tl-samples.dmg
+          # Unset SDKROOT: xcodebuild exports the iPhoneOS SDK path, which
+          # poisons the macOS-target tl-samples builds below (they would
+          # compile against the iPhone SDK and miss macOS-only headers).
+          # ios-lib passes --sdk iphoneos to xcrun itself.
+          env -u SDKROOT make ios-lib build/henge-agent.gz build/tl-samples.dmg
           ./tools/build_ios_restore.sh
         basedOnDependencyAnalysis: false
     postBuildScripts:

@@ -26,11 +26,10 @@ env:
 
 jobs:
   build:
-    # macos-26 (Xcode 26.x, iOS 26 SDK): the 27.x SDKs drop headers their
-    # own Foundation headers still include (NSURLHandle.h, NSGeometry.h,
-    # cssmtype.h, ...), which breaks the package build. The one iOS 27-only
-    # API (sceneAccessory) is stubbed to the legacy path in the fork.
-    runs-on: macos-26
+    # Xcode 27 image (arm64, GA since Oct 2026). Plain `xcode-27` is a standard
+    # runner, so it's free on public repos; `xcode-27-xlarge` is a paid larger
+    # runner. Table: https://github.com/actions/runner-images#available-images
+    runs-on: xcode-27
     timeout-minutes: 120
 
     steps:
@@ -97,22 +96,6 @@ jobs:
       - name: Build the engine
         working-directory: Henge
         run: make ios-lib
-
-      - name: Shim dropped SDK headers if still missing
-        working-directory: Henge
-        run: |
-          xcodebuild -version
-          HD="$(xcrun --sdk iphoneos --show-sdk-path)/System/Library/Frameworks/Foundation.framework/Headers"
-          if [ ! -f "$HD/NSURLHandle.h" ]; then
-            printf '#pragma once\n#import <Foundation/NSObject.h>\n@class NSURLHandle;\n' | sudo tee "$HD/NSURLHandle.h" >/dev/null
-          fi
-          for f in ci/shims/Foundation/*.h; do
-            [ -f "$HD/$(basename "$f")" ] || sudo cp "$f" "$HD/"
-          done
-          SD="$(dirname "$HD")/../Security.framework/Headers"
-          for f in ci/shims/Security/*.h; do
-            [ -f "$SD/$(basename "$f")" ] || sudo cp "$f" "$SD/"
-          done
 
       - name: Package Henge.ipa
         working-directory: Henge

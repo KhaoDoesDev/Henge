@@ -30,11 +30,17 @@ struct ExternalMacDisplayModifier: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        // Fork note: built with the iOS 26 SDK, which has no
-        // sceneAccessory/ExternalNonInteractiveAccessory (iOS 27), so
-        // external display goes through LegacyExternalDisplay only.
-        content
+        let session = content
             .onAppear { LegacyExternalDisplay.shared.begin(presentation) }
             .onDisappear { LegacyExternalDisplay.shared.end(presentation) }
+        if #available(iOS 27.0, *) { // the compiler requires this to call the iOS 27 sceneAccessory API
+            session.sceneAccessory {
+                ExternalNonInteractiveAccessory {
+                    ExternalMacDisplay(presentation: presentation)
+                }
+            }
+        } else {
+            session
+        }
     }
 }
