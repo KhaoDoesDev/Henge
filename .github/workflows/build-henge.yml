@@ -109,6 +109,10 @@ jobs:
           if [ ! -f "$HD/NSGeometry.h" ]; then
             sudo cp ci/shims/Foundation/NSGeometry.h "$HD/NSGeometry.h"
           fi
+          SD="$(dirname "$HD")/../Security.framework/Headers"
+          for f in ci/shims/Security/*.h; do
+            [ -f "$SD/$(basename "$f")" ] || sudo cp "$f" "$SD/"
+          done
 
       - name: Package Henge.ipa
         working-directory: Henge
