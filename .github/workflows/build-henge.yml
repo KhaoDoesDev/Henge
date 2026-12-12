@@ -26,10 +26,11 @@ env:
 
 jobs:
   build:
-    # Xcode 27 image (arm64, GA since Oct 2026). Plain `xcode-27` is a standard
-    # runner, so it's free on public repos; `xcode-27-xlarge` is a paid larger
-    # runner. Table: https://github.com/actions/runner-images#available-images
-    runs-on: xcode-27
+    # macos-26 (Xcode 26.x, iOS 26 SDK): the 27.x SDKs drop headers their
+    # own Foundation headers still include (NSURLHandle.h, NSGeometry.h,
+    # cssmtype.h, ...), which breaks the package build. The one iOS 27-only
+    # API (sceneAccessory) is stubbed to the legacy path in the fork.
+    runs-on: macos-26
     timeout-minutes: 120
 
     steps:
@@ -97,12 +98,9 @@ jobs:
         working-directory: Henge
         run: make ios-lib
 
-      # Xcode 27.1's SDK dropped headers (NSURLHandle.h, NSGeometry.h, ...)
-      # that its own Foundation headers still include; 27.0 builds clean.
-      - name: Pin Xcode 27.0 and shim NSURLHandle if still missing
+      - name: Shim dropped SDK headers if still missing
         working-directory: Henge
         run: |
-          sudo xcode-select -s /Applications/Xcode_27.0.app
           xcodebuild -version
           HD="$(xcrun --sdk iphoneos --show-sdk-path)/System/Library/Frameworks/Foundation.framework/Headers"
           if [ ! -f "$HD/NSURLHandle.h" ]; then
