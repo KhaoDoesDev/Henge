@@ -84,6 +84,10 @@ HengeDualMapping henge_ios_jit_allocate(size_t bytes);
  * will ask for (tb-size).
  */
 HENGE_EXPORT bool henge_ios_jit_prewarm(size_t bytes);
+
+/* Size of the region prewarm actually got, which can be smaller than asked for when the low address space
+ * only had a smaller gap below HENGE_JIT_LOW_LIMIT. 0 until a prewarm succeeds. */
+HENGE_EXPORT size_t henge_ios_jit_prewarmed_size(void);
 /* The high address blocks held for a Mac app's large reservations (Chromium's allocators), handed out once into
    base[3]/bytes[3]: how many, 0 if none. */
 int henge_ios_take_high_room(void **base, size_t *bytes);

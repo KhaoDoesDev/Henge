@@ -485,10 +485,13 @@ static void henge_ios_jit_release_low_hold(size_t bytes)
     g_jit_reserve_released = true;
 }
 
-/* The address space, for working out where a JIT region can go: every mapping, and the gaps of 256 MiB or more. */
-static void henge_ios_jit_log_map(const char *tag)
+/* Walk the address space once: log the gaps and big mappings if `tag` is set, and return the largest free gap
+ * that lies below HENGE_JIT_LOW_LIMIT. The second half clamps each gap at the limit, so a gap straddling it
+ * only counts up to the limit, which is all a JIT region can use. 0 if the walk found nothing (or failed). */
+static size_t henge_ios_jit_largest_low_gap(const char *tag)
 {
     mach_vm_address_t addr = 0, prev_end = 0x100000000ull;
+    uint64_t largest = 0;
     for (int i = 0; i < 4096; i++) {
         vm_size_t size = 0;
         vm_address_t a = (vm_address_t)addr;
@@ -496,16 +499,27 @@ static void henge_ios_jit_log_map(const char *tag)
         struct vm_region_submap_info_64 info;
         mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
         if (vm_region_recurse_64(mach_task_self(), &a, &size, &depth, (vm_region_recurse_info_t)&info, &count) != KERN_SUCCESS) break;
-        if (a > prev_end && a - prev_end >= (256ull << 20))
-            HENGE_LOG("map[%s]: gap %#llx-%#llx (%llu MiB)", tag, (unsigned long long)prev_end, (unsigned long long)a,
-                      (unsigned long long)((a - prev_end) >> 20));
-        if (size >= (256ull << 20))
+        if (a > prev_end) {
+            uint64_t low_end = a < HENGE_JIT_LOW_LIMIT ? a : HENGE_JIT_LOW_LIMIT;
+            if (low_end > prev_end && low_end - prev_end > largest) largest = low_end - prev_end;
+            if (tag && a - prev_end >= (256ull << 20))
+                HENGE_LOG("map[%s]: gap %#llx-%#llx (%llu MiB)", tag, (unsigned long long)prev_end, (unsigned long long)a,
+                          (unsigned long long)((a - prev_end) >> 20));
+        }
+        if (tag && size >= (256ull << 20))
             HENGE_LOG("map[%s]: big %#llx-%#llx prot %d/%d tag %u", tag, (unsigned long long)a, (unsigned long long)(a + size),
                       info.protection, info.max_protection, info.user_tag);
         if (a + size > prev_end) prev_end = a + size;
         addr = a + size;
     }
-    HENGE_LOG("map[%s]: highest mapped end %#llx", tag, (unsigned long long)prev_end);
+    if (tag) HENGE_LOG("map[%s]: highest mapped end %#llx", tag, (unsigned long long)prev_end);
+    return (size_t)largest;
+}
+
+/* The address space, for working out where a JIT region can go: every mapping, and the gaps of 256 MiB or more. */
+static void henge_ios_jit_log_map(const char *tag)
+{
+    (void)henge_ios_jit_largest_low_gap(tag);
 }
 
 static HengeDualMapping henge_ios_jit_allocate_real(size_t bytes);
@@ -603,6 +617,11 @@ HENGE_EXPORT bool henge_ios_jit_prewarm_self(size_t bytes)
     return true;
 }
 
+HENGE_EXPORT size_t henge_ios_jit_prewarmed_size(void)
+{
+    return henge_prewarmed.size;
+}
+
 /* The held region, for the native runtime (translation-layer/henge-tl-load.c looks this up by name). */
 HENGE_EXPORT HengeDualMapping *henge_ios_jit_get_mapping(void)
 {
@@ -635,22 +654,28 @@ HengeDualMapping henge_ios_jit_allocate(size_t bytes)
 {
     henge_ios_release_high_hold(); /* QEMU is starting: the room is the Mac's */
     /*
-     * Hand back the prewarmed region when it is big enough. QEMU asks for
-     * exactly tb-size, which is what prewarm was given, so this is the normal
-     * path -- the fallback below only runs if prewarm never happened.
+     * Hand back the prewarmed region. QEMU asks for exactly tb-size, which is
+     * what prewarm was given, so when the sizes match this is the normal path.
+     * Prewarm may have had to shrink to fit the low gap, though; then hand back
+     * the whole smaller region at its actual size rather than failing, and let
+     * the engine run with the smaller buffer (it flushes when full).
      */
-    if (henge_prewarmed.rw_addr && henge_prewarmed.size >= bytes) {
-        size_t off = (henge_prewarmed.size - bytes) & ~(size_t)0x3FFF;
+    if (henge_prewarmed.rw_addr && henge_prewarmed.size > 0) {
+        size_t want = bytes < henge_prewarmed.size ? bytes : henge_prewarmed.size;
+        size_t off = (henge_prewarmed.size - want) & ~(size_t)0x3FFF;
         pthread_mutex_lock(&henge_share_lock);
         bool fits = henge_runtime_high <= off;
         if (fits) henge_qemu_top = henge_prewarmed.size - off;
         pthread_mutex_unlock(&henge_share_lock);
         if (!fits) {
             fprintf(stderr, "[henge-jit] the native runtime already uses %zu MiB of the %zu MiB region; no room for %zu MiB of TCG\n",
-                    henge_runtime_high >> 20, henge_prewarmed.size >> 20, bytes >> 20);
+                    henge_runtime_high >> 20, henge_prewarmed.size >> 20, want >> 20);
             HengeDualMapping none = { NULL, NULL, 0 };
             return none;
         }
+        if (want < bytes)
+            fprintf(stderr, "[henge-jit] prewarmed region is %zu MiB, less than the %zu MiB asked for; handing back all of it\n",
+                    want >> 20, bytes >> 20);
         fprintf(stderr, "[henge-jit] using the top %zu MiB of the prewarmed region (%zu MiB)\n",
                 (henge_prewarmed.size - off) >> 20, henge_prewarmed.size >> 20);
         HengeDualMapping top = { henge_prewarmed.rw_addr + off, henge_prewarmed.rx_addr + off, henge_prewarmed.size - off };
@@ -717,41 +742,66 @@ static HengeDualMapping henge_ios_jit_allocate_real(size_t bytes)
      */
     henge_ios_jit_log_map("before");
     henge_ios_jit_release_low_hold(bytes);
+
+    /* Fit the request to the low address space. Inside LiveContainer the guest
+     * image sits above the limit and what is left below it is fragmented, so a
+     * full-size request lands above the limit and gets rejected. Ask for the
+     * largest low gap instead (rounded down to 16 MiB, never under 256 MiB);
+     * if that still lands too high, the loop below halves and retries. */
     enum { kMaxAttempts = 3 };
+    const size_t kMinBytes = (size_t)256 << 20;
+    size_t req = bytes;
+    size_t low_gap = henge_ios_jit_largest_low_gap(NULL);
+    if (low_gap > 0 && req > low_gap) {
+        size_t fit = low_gap & ~(((size_t)16 << 20) - 1);
+        if (fit < kMinBytes) fit = kMinBytes;
+        if (fit < req) {
+            HENGE_LOG("#%llu: largest gap below %#llx is %zu MiB, less than the %zu MiB asked for; "
+                      "shrinking the request to %zu MiB", (unsigned long long)n,
+                      HENGE_JIT_LOW_LIMIT, low_gap >> 20, req >> 20, fit >> 20);
+            req = fit;
+        }
+    }
+
     void *rx = NULL;
     for (int attempt = 1; attempt <= kMaxAttempts; attempt++) {
         HENGE_LOG("#%llu: requesting execute-capable region, size=%zu (%.1f MiB), "
                  "attempt %d/%d",
-                 (unsigned long long)n, bytes, (double)bytes / (1024.0 * 1024.0),
+                 (unsigned long long)n, req, (double)req / (1024.0 * 1024.0),
                  attempt, kMaxAttempts);
 
         g_expecting_jit_trap = true;
-        rx = henge_brk_get_jit_mapping(NULL, bytes);
+        rx = henge_brk_get_jit_mapping(NULL, req);
         g_expecting_jit_trap = false;
 
         HENGE_LOG("#%llu: BreakGetJITMapping returned %p", (unsigned long long)n, rx);
-        if (rx != NULL) {
-            break;
+        if (rx == NULL) {
+            if (attempt < kMaxAttempts) usleep(50 * 1000);
+            continue;
         }
-        if (attempt < kMaxAttempts) {
-            usleep(50 * 1000);
-        }
+        if ((uint64_t)(uintptr_t)rx + req <= HENGE_JIT_LOW_LIMIT) break;
+
+        /* Above the limit generated code does not run, and calling into it would
+         * hang with the debugger attached. Give it back and, debugger still
+         * attached, try again at half the size. */
+        HENGE_LOG("#%llu: the JIT region came back at %p, above %#llx where generated code does not run; "
+                  "giving it back", (unsigned long long)n, rx, HENGE_JIT_LOW_LIMIT);
+        vm_deallocate(mach_task_self(), (vm_address_t)rx, req);
+        rx = NULL;
+        if (attempt == kMaxAttempts || req / 2 < kMinBytes) break;
+        req = (req / 2) & ~(((size_t)16 << 20) - 1);
+        if (req < kMinBytes) req = kMinBytes;
+        HENGE_LOG("#%llu: retrying with %zu MiB", (unsigned long long)n, req >> 20);
     }
 
     henge_ios_jit_log_map("after");
-    if (rx != NULL && (uint64_t)(uintptr_t)rx + bytes > HENGE_JIT_LOW_LIMIT) {
-        /* Calling into it would hang the app with the debugger still attached. */
-        HENGE_LOG("#%llu: the JIT region came back at %p, above %#llx where generated code does not run; "
-                  "giving it back. Quit Henge and open it again.", (unsigned long long)n, rx, HENGE_JIT_LOW_LIMIT);
-        vm_deallocate(mach_task_self(), (vm_address_t)rx, bytes);
-        return region;
-    }
     if (rx == NULL) {
         HENGE_LOG("#%llu: FAILED after %d attempts. StikDebug must be attached with "
                  "the Universal JIT script BEFORE the guest is started.",
                  (unsigned long long)n, kMaxAttempts);
         return region;
     }
+    bytes = req;
 
     /* Writable alias of the same physical pages. Purely local -- no debugger
      * involvement, and therefore still available after detach. */
@@ -1000,6 +1050,7 @@ HengeDualMapping henge_ios_jit_allocate(size_t bytes)
 }
 int henge_ios_take_high_room(void **base, size_t *bytes) { (void)base, (void)bytes; return 0; }
 bool henge_ios_jit_prewarm(size_t bytes) { (void)bytes; return false; }
+size_t henge_ios_jit_prewarmed_size(void) { return 0; }
 bool henge_ios_jit_prewarm_self(size_t bytes) { (void)bytes; return false; }
 bool henge_ios_jit_reserve_bottom(size_t end) { (void)end; return true; }
 void henge_ios_jit_release(HengeDualMapping *m) { (void)m; }
